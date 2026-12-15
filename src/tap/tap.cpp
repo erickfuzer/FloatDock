@@ -32,6 +32,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace wf = winrt::Windows::Foundation;
@@ -132,6 +133,17 @@ static wux::FrameworkElement FindSiblingByClass(wux::DependencyObject const& el,
     for (int i = 0; i < n; i++) {
         auto c = wux::Media::VisualTreeHelper::GetChild(parent, i);
         if (winrt::get_class_name(c) == cls) return c.try_as<wux::FrameworkElement>();
+    }
+    return nullptr;
+}
+
+static wux::FrameworkElement FindByClass(wux::DependencyObject const& root, std::wstring_view cls, int maxDepth) {
+    if (!root || maxDepth <= 0) return nullptr;
+    int n = wux::Media::VisualTreeHelper::GetChildrenCount(root);
+    for (int i = 0; i < n; i++) {
+        auto child = wux::Media::VisualTreeHelper::GetChild(root, i);
+        if (winrt::get_class_name(child) == cls) return child.try_as<wux::FrameworkElement>();
+        if (auto r = FindByClass(child, cls, maxDepth - 1)) return r;
     }
     return nullptr;
 }
@@ -255,6 +267,7 @@ struct Bar {
     InstanceHandle handle = 0;
     Config cfg;
     wux::FrameworkElement frame{nullptr}, bg{nullptr}, repeater{nullptr}, tray{nullptr}, showDesktop{nullptr};
+    wuc::Visual trayHost{nullptr};  // 26H2+: extension element that hosts the tray in the repeater
     wux::Shapes::Shape fill{nullptr}, stroke{nullptr}, edge{nullptr};
 
     // originals, restored on revert
@@ -262,6 +275,7 @@ struct Bar {
     double origStrokeOpacity = 1, origEdgeOpacity = 1;
     wux::Media::Transform origAppsRT{nullptr}, origTrayRT{nullptr}, origDeskRT{nullptr};
     double origDeskOpacity = 1;
+    wuc::Visual origHostPFT{nullptr};
 
     wux::Media::SolidColorBrush clear{nullptr};
     wux::Media::TranslateTransform appsTx{nullptr}, trayTx{nullptr}, deskTx{nullptr};
@@ -271,6 +285,7 @@ struct Bar {
 
     winrt::event_token layoutToken{};
     bool ready = false, reverted = false;
+    bool trayInRepeater = false;  // 26H2+: the tray is an item of the repeater and moves along with the apps
     float last[4] = {-1, -1, -1, -1};
 
     bool Setup() {
@@ -281,7 +296,6 @@ struct Bar {
         stroke = FindByName(bg, L"BackgroundStroke").try_as<wux::Shapes::Shape>();
         edge = FindByName(frame, L"ScreenEdgeStroke").try_as<wux::Shapes::Shape>();
         if (!fill) return false;
-        if (cfg.moveTray) tray = FindSiblingByClass(frame, L"SystemTray.SystemTrayFrame");
 
         clear = wux::Media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent());
         origFill = fill.Fill();
@@ -292,20 +306,6 @@ struct Bar {
         appsTx = wux::Media::TranslateTransform();
         origAppsRT = repeater.RenderTransform();
         repeater.RenderTransform(appsTx);
-        if (tray) {
-            trayTx = wux::Media::TranslateTransform();
-            origTrayRT = tray.RenderTransform();
-            tray.RenderTransform(trayTx);
-            // "Show desktop" stays in the screen corner: invisible, still clickable.
-            showDesktop = FindByName(tray, L"ShowDesktopStack");
-            if (showDesktop) {
-                deskTx = wux::Media::TranslateTransform();
-                origDeskRT = showDesktop.RenderTransform();
-                origDeskOpacity = showDesktop.Opacity();
-                showDesktop.RenderTransform(deskTx);
-                showDesktop.Opacity(0.01);  // not 0, so it surely keeps taking clicks
-            }
-        }
 
         // Island: host-backdrop blur + tint + 1px outline, clipped to a rounded rect.
         auto comp = wux::Hosting::ElementCompositionPreview::GetElementVisual(bg).Compositor();
@@ -335,7 +335,7 @@ struct Bar {
             shapes.Shapes().Append(shape);
             island.Children().InsertAtTop(shapes);
         }
-        if (tray && (cfg.divider >> 24)) {
+        if (cfg.moveTray && (cfg.divider >> 24)) {
             divider = comp.CreateSpriteVisual();
             divider.Brush(comp.CreateColorBrush(ToColor(cfg.divider)));
             island.Children().InsertAtTop(divider);
@@ -346,8 +346,73 @@ struct Bar {
         InstallAccentHook();
         DockWindowsOn();  // also covers secondary taskbars created later
         ready = true;
-        Log(std::wstring(L"bar ready") + (tray ? L" (with tray)" : L" (no tray)"));
+        Log(L"bar ready");
         return true;
+    }
+
+    // Up to 25H2 the tray is a sibling of the frame; since 26H2 it is hosted by an
+    // extension element inside the repeater. It may also show up after the apps, or
+    // be rebuilt later, so this runs on every update and only acts on a change.
+    void TrackTray(wux::FrameworkElement const& hosted, wux::FrameworkElement const& host) {
+        wux::FrameworkElement found = hosted;
+        if (!found && cfg.moveTray) found = FindSiblingByClass(frame, L"SystemTray.SystemTrayFrame");
+        if (found == tray) {
+            ReleaseHost();  // cheap; explorer may set it again
+            return;
+        }
+        DetachTray();
+        if (!found) return;
+        tray = found;
+        trayInRepeater = hosted != nullptr;
+        trayTx = wux::Media::TranslateTransform();
+        origTrayRT = tray.RenderTransform();
+        tray.RenderTransform(trayTx);
+        if (trayInRepeater) {
+            trayHost = wux::Hosting::ElementCompositionPreview::GetElementVisual(host);
+            origHostPFT = trayHost.ParentForTransform();
+            ReleaseHost();
+        }
+        last[0] = -1e9f;  // force a new layout pass
+        Log(trayInRepeater ? L"tray found (inside the apps list)" : L"tray found (next to the apps)");
+    }
+
+    // Explorer pins the host's drawing to the whole bar (ParentForTransform), so it would
+    // ignore the move of the repeater and be drawn away from where it takes clicks.
+    void ReleaseHost() {
+        if (trayHost && trayHost.ParentForTransform()) trayHost.ParentForTransform(nullptr);
+    }
+
+    void DetachTray() {
+        // Cleared first: explorer may have destroyed the elements, and then restoring them throws.
+        auto host = std::exchange(trayHost, nullptr);
+        auto hostPFT = std::exchange(origHostPFT, nullptr);
+        auto desk = std::exchange(showDesktop, nullptr);
+        auto old = std::exchange(tray, nullptr);
+        deskTx = nullptr;
+        trayTx = nullptr;
+        trayInRepeater = false;
+        try {
+            if (host) host.ParentForTransform(hostPFT);
+            if (desk) {
+                desk.RenderTransform(origDeskRT);
+                desk.Opacity(origDeskOpacity);
+            }
+            if (old) old.RenderTransform(origTrayRT);
+        } catch (...) {
+        }
+    }
+
+    // "Show desktop" stays in the screen corner: invisible, still clickable.
+    void TrackShowDesktop() {
+        if (!tray || !cfg.moveTray || showDesktop) return;
+        showDesktop = FindByName(tray, L"ShowDesktopStack");
+        if (!showDesktop) return;
+        deskTx = wux::Media::TranslateTransform();
+        origDeskRT = showDesktop.RenderTransform();
+        origDeskOpacity = showDesktop.Opacity();
+        showDesktop.RenderTransform(deskTx);
+        showDesktop.Opacity(0.01);  // not 0, so it surely keeps taking clicks
+        last[0] = -1e9f;
     }
 
     void HideBackground() {
@@ -362,24 +427,32 @@ struct Bar {
         // Visible app buttons, relative to the repeater (recycled items sit at negative coords).
         float rw = static_cast<float>(repeater.ActualWidth());
         float minX = 1e9f, maxX = -1e9f;
+        wux::FrameworkElement hostedTray{nullptr}, trayHostEl{nullptr};
         int n = wux::Media::VisualTreeHelper::GetChildrenCount(repeater);
         for (int i = 0; i < n; i++) {
             auto c = wux::Media::VisualTreeHelper::GetChild(repeater, i).try_as<wux::FrameworkElement>();
             if (!c || c.Visibility() == wux::Visibility::Collapsed || c.ActualWidth() <= 0) continue;
             float x = OffsetX(c, repeater);
             if (x < 0 || x >= rw) continue;
+            if (winrt::get_class_name(c) == L"Taskbar.TaskbarExtensionElement") {  // not an app
+                if (!hostedTray && (hostedTray = FindByClass(c, L"SystemTray.SystemTrayFrame", 4))) trayHostEl = c;
+                continue;
+            }
             minX = (std::min)(minX, x);
             maxX = (std::max)(maxX, x + static_cast<float>(c.ActualWidth()));
         }
+        TrackTray(hostedTray, trayHostEl);
+        TrackShowDesktop();
         if (maxX <= minX) return;
 
         float barW = static_cast<float>(bg.ActualWidth()), barH = static_cast<float>(bg.ActualHeight());
         float appsLeft = OffsetX(repeater, bg) - static_cast<float>(appsTx.X()) + minX;
         float appsW = maxX - minX;
         float trayW = 0, trayLeft = 0;
-        if (tray && tray.Visibility() == wux::Visibility::Visible && tray.ActualWidth() > 0) {
+        if (cfg.moveTray && tray && tray.Visibility() == wux::Visibility::Visible && tray.ActualWidth() > 0) {
             trayW = static_cast<float>(tray.ActualWidth());
             trayLeft = OffsetX(tray, bg) - static_cast<float>(trayTx.X());
+            if (trayInRepeater) trayLeft -= static_cast<float>(appsTx.X());
             if (showDesktop) trayW -= static_cast<float>(showDesktop.ActualWidth());  // not part of the island
         }
 
@@ -395,7 +468,7 @@ struct Bar {
         memcpy(last, cur, sizeof(last));
 
         appsTx.X(appsDx);
-        if (trayTx) trayTx.X(trayDx);
+        if (trayTx) trayTx.X(trayInRepeater ? trayDx - appsDx : trayDx);
         if (deskTx) deskTx.X(-trayDx);  // cancels the tray's move
 
         float2 size{groupW + 2 * cfg.padX, barH - 2 * cfg.marginY};
@@ -422,11 +495,7 @@ struct Bar {
             if (stroke) stroke.Opacity(origStrokeOpacity);
             if (edge) edge.Opacity(origEdgeOpacity);
             repeater.RenderTransform(origAppsRT);
-            if (tray) tray.RenderTransform(origTrayRT);
-            if (showDesktop) {
-                showDesktop.RenderTransform(origDeskRT);
-                showDesktop.Opacity(origDeskOpacity);
-            }
+            DetachTray();
             wux::Hosting::ElementCompositionPreview::SetElementChildVisual(bg, nullptr);
         } catch (...) {
         }

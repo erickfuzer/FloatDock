@@ -35,6 +35,7 @@ A barra do Windows 11 é feita em XAML e roda dentro do `explorer.exe`. O FloatD
 - **O vigia (`floatdock.exe`)** carrega a DLL com a `InitializeXamlDiagnosticsEx`, a API de diagnóstico de XAML do Windows, e depois fica parado esperando o aviso `TaskbarCreated`, que o Explorer envia quando reinicia.
 - **A DLL (`floatdock_tap.dll`)** esconde o fundo da barra, desloca o grupo de apps e a bandeja para o centro e desenha a ilha atrás deles com um `HostBackdropBrush`. As posições só são recalculadas quando o layout da barra muda.
 - **A transparência da janela** é redefinida pelo próprio `Taskbar.dll` de vez em quando. Por isso, a chamada dele a `SetWindowCompositionAttribute` é desviada na memória enquanto a dock está ligada.
+- **A bandeja** ficava ao lado da lista de apps até o 25H2. No 26H2, ela passou a ser um item dentro da lista, e a DLL reconhece os dois casos.
 - **Se a Microsoft mudar a barra,** os elementos que a DLL procura pelo nome podem não existir mais. Nesse caso, ela não mexe em nada e a barra fica como a original.
 
 ## Como usar
@@ -95,11 +96,11 @@ winget install --id Microsoft.VisualStudio.BuildTools --override "--passive --wa
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-O resultado sai em `dist/`. O `floatdock.log`, na pasta de instalação, mostra o que aconteceu: `attached` sem `bar ready` quer dizer que a DLL carregou, mas não encontrou os elementos da barra.
+O resultado sai em `dist/`. O `floatdock.log`, na pasta de instalação, mostra o que aconteceu: `attached` sem `bar ready` quer dizer que a DLL carregou, mas não encontrou os elementos da barra. Sem `tray found`, ela não encontrou a bandeja.
 
 ## Limitações
 
-- **Testado em um computador só:** Windows 11 25H2 (build 26200.7840), 64 bits, um monitor e escala de 100%. Vários monitores e outras escalas ainda não foram testados.
+- **Testado em um computador só:** Windows 11 26H2 (build 26300.10251), 64 bits, um monitor e escala de 100%. A versão anterior foi testada no 25H2 (build 26200.7840); o suporte a ele continua no código, mas não foi testado de novo. Vários monitores e outras escalas ainda não foram testados.
 - **Atualizações do Windows:** uma mudança na barra pode fazer a dock parar de aparecer até o código ser ajustado.
 - **Cliques fora da ilha:** com a barra visível, a faixa transparente ao lado da ilha ainda segura os cliques.
 - **Programas que se penduram na barra:** os que criam uma janela própria ao lado da bandeja, como alguns medidores de bateria, continuam no canto direito.
