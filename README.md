@@ -39,7 +39,17 @@ A barra do Windows 11 é feita em XAML e roda dentro do `explorer.exe`. O FloatD
 
 ## Como usar
 
-Os programas já compilados estão em `dist/`, então não precisa de compilador nem de administrador. Feche antes o TranslucentTB ou outro programa que mude a barra.
+Os programas já compilados vêm no repositório, então não precisa de compilador nem de administrador. Feche antes o TranslucentTB ou outro programa que mude a barra.
+
+**Sem instalar mais nada:** abra o PowerShell que já vem no Windows e rode:
+
+```powershell
+Invoke-WebRequest https://github.com/erickfuzer/FloatDock/archive/refs/heads/main.zip -OutFile "$env:TEMP\FloatDock.zip" -UseBasicParsing
+Expand-Archive "$env:TEMP\FloatDock.zip" "$env:TEMP\FloatDock" -Force
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\FloatDock\FloatDock-main\install.ps1"
+```
+
+**Com o Git:**
 
 ```powershell
 git clone https://github.com/erickfuzer/FloatDock.git
@@ -47,7 +57,7 @@ cd FloatDock
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-O instalador copia tudo para `%LOCALAPPDATA%\Programs\FloatDock`, inicia a dock e a registra para abrir com o Windows, só para o seu usuário. Para atualizar, baixe a versão nova e rode o mesmo comando: ela entra na hora e o seu `floatdock.ini` é mantido. Para remover, rode o `uninstall.ps1`.
+O instalador copia tudo para `%LOCALAPPDATA%\Programs\FloatDock`, inicia a dock e a registra para abrir com o Windows, só para o seu usuário. Depois disso, os arquivos baixados podem ser apagados. Para atualizar, baixe a versão nova e instale do mesmo jeito: ela entra na hora e o seu `floatdock.ini` é mantido. Para remover, rode o `uninstall.ps1`, que vem junto no download.
 
 > [!NOTE]
 > Os programas não têm assinatura digital. O Windows pode mostrar um aviso, e o Controle Inteligente de Aplicativos, que pode vir ativo em uma instalação limpa, pode bloqueá-los.
